@@ -1,0 +1,16 @@
+{
+  "language": "en",
+  "name": "Freehand ACP",
+  "description": "Run Freehand as a Kettu agent over ACP v1, with model selection.",
+  "tags": ["freehand", "acp", "agent", "model-selection"],
+  "examples": {
+    "en": ["Start a Freehand session and pick a model", "Switch the Freehand model for this session"],
+    "zh-CN": ["开启 Freehand 会话并选择模型", "为这个会话切换 Freehand 模型"]
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "Freehand ACP",
+      "description": "通过 ACP v1 把 Freehand 接入 Kettu 智能体，并支持模型选择。"
+    }
+  }
+}

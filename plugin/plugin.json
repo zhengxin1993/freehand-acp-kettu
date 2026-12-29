@@ -1,0 +1,71 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "freehand-acp",
+  "displayName": "Freehand ACP",
+  "version": "0.3.2",
+  "description": "Registers the Freehand CLI (freehand acp) as an ACP v1 agent in Kettu on macOS and Windows, with model selection.",
+  "license": "MIT",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "title": {
+        "en": "Freehand ACP",
+        "zh-CN": "Freehand ACP"
+      },
+      "description": {
+        "en": "Adds Freehand as an agent over ACP v1 stdio on macOS and Windows, with model selection. Install with `uv tool install freehand-ai`, then run `freehand login`. On native Windows, run Freehand inside WSL2 because `freehand acp` itself needs Unix sockets.",
+        "zh-CN": "在 macOS 和 Windows 上通过 ACP v1 stdio 把 Freehand 接入 Kettu，并支持模型选择。先安装 `uv tool install freehand-ai` 并执行 `freehand login`。原生 Windows 上需在 WSL2 中运行 Freehand，因为 `freehand acp` 本身需要 Unix socket。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "agents.register",
+        "background",
+        "process.run"
+      ],
+      "background": {
+        "start": true
+      },
+      "settings": [
+        {
+          "key": "command",
+          "type": "string",
+          "title": {
+            "en": "Freehand executable",
+            "zh-CN": "Freehand 可执行文件路径"
+          },
+          "description": {
+            "en": "Absolute path to the freehand CLI, or `freehand` if it is on PATH.",
+            "zh-CN": "freehand 命令的绝对路径，或在 PATH 中时填 `freehand`。"
+          },
+          "default": "freehand"
+        },
+        {
+          "key": "gatewayKey",
+          "type": "secret",
+          "title": {
+            "en": "Gateway API key",
+            "zh-CN": "网关 API Key"
+          },
+          "description": {
+            "en": "Optional. Passed as MAGPIE_GATEWAY_KEY when Kettu starts freehand acp; credentials are stripped from the user's environment.",
+            "zh-CN": "可选。Kettu 启动 freehand acp 时会剥离环境变量中的凭据，填写后以 MAGPIE_GATEWAY_KEY 传入。"
+          }
+        },
+        {
+          "key": "python",
+          "type": "string",
+          "title": {
+            "en": "Python executable",
+            "zh-CN": "Python 可执行文件路径"
+          },
+          "description": {
+            "en": "Python 3 interpreter used to run the ACP model bridge. On Windows set this to `python` or the full path to python.exe.",
+            "zh-CN": "用于运行 ACP 模型桥的 Python 3 解释器；Windows 上可填 `python` 或 python.exe 的完整路径。"
+          },
+          "default": ""
+        }
+      ]
+    }
+  }
+}
