@@ -235,7 +235,7 @@ class Bridge:
             if waiter is not None:
                 waiter["reply"] = msg
                 waiter["event"].set()
-            if prompt is not None and isinstance(msg, dict) and isinstance(msg.get("result"), dict):
+            if waiter is None and prompt is not None and isinstance(msg, dict) and isinstance(msg.get("result"), dict):
                 sid = str(prompt.get("sid") or "")
                 usage = self.collect_prompt_usage(sid, prompt)
                 if usage is not None:
@@ -248,7 +248,7 @@ class Bridge:
                         self.send(msg)
                     self.emit_usage_update(sid, context, cost)
                     return
-            if not suppress:
+            if waiter is None and not suppress:
                 self.send(msg)
             if prompt is not None:
                 threading.Timer(0.08, self.emit_prompt_usage,
