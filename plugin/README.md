@@ -1,6 +1,6 @@
 # Freehand ACP
 
-Registers the Freehand CLI (`freehand acp`, ACP v1 over stdio) as an agent in Kettu, with model selection enabled through a small Python ACP bridge (`sh.kettu/acp-bridge.py`).
+Registers the Freehand CLI (`freehand acp`, ACP v1 over stdio) as an agent in Kettu. A small Python ACP bridge (`sh.kettu/acp-bridge.py`) adds model selection and session management without modifying Freehand or Kettu.
 
 ## Prerequisites
 
@@ -15,8 +15,12 @@ Pick **Freehand** in Kettu's new-session agent menu and choose a model from the 
 
 The bridge also reports token usage and the selected model's context window to Kettu, so the session panel shows the used/size ratio and cost.
 
+## Session management
+
+The bridge advertises and implements `session/list`, `session/resume`, `session/close`, `session/delete`, `session/fork` and `session/set_title` on top of Freehand's session directories (`~/.freehand/sessions/`). Kettu can list and reopen Freehand conversations, rename them, close and delete them, and fork a conversation into a new branch. Deleting a session removes its Freehand session folder; `session/close` releases the active ACP session without deleting its history.
+
 ## Limitations
 
-Freehand exposes `initialize`, `session/new`, `session/prompt`, `session/cancel` and `session/load`, but no `session/list`, `session/fork`, `session/delete` or mode selectors. Session listing, forking and mode switching in Kettu are therefore unavailable. ACP does not add an approval layer, so commands run with your own access.
+Freehand has no permission/mode selectors, so mode switching is unavailable. ACP does not add an approval layer, so commands run with your own access. Forks copy the source session at the end of its history (mid-conversation fork points are not supported).
 
 A plugin for [Kettu](https://www.kettu.sh). Published to the Kettu Marketplace; install it from **Marketplace** and press **Reload** on its page after a change. The plugin guide is at <https://www.kettu.sh/docs/plugins/>.

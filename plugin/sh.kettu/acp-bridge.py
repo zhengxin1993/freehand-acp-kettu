@@ -1,29 +1,33 @@
-"""ACP v1 stdio bridge: adds model selection to `freehand acp`.
+"""ACP v1 stdio bridge: adds model selection and session management to `freehand acp`.
 
-Everything except `session/new`, `session/load`, `session/set_config_option` and
-`session/set_model` is forwarded unchanged to the real Freehand ACP process.
-Model switches are written to Freehand's own session config.json (the same file
-its /model command writes). Freehand loads that file once when it opens a session,
-so before the next prompt the bridge restarts the ACP child and reloads the
-already-open sessions; replay notifications from that reload are suppressed.
+Extends the real Freehand ACP process with model configOptions, session listing,
+closing, deletion, forking, resume and title updates. Model switches are written
+to Freehand's own session config.json (the same file its /model command writes).
+Freehand loads that file once when it opens a session, so before the next prompt
+the bridge restarts the ACP child and reloads the already-open sessions; replay
+notifications from that reload are suppressed.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 MAX_BYTES = 16 * 1024 * 1024
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+PAGE_SIZE = 100
 DEFAULT_MODELS = [
     "workbuddy/hy4.1-flash",
     "workbuddy/hy4std",
@@ -41,13 +45,15 @@ def rpc_result(rid: Any, result: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
+def rpc_success(rid: Any) -> dict[str, Any]:
+    return rpc_result(rid, {})
+
+
 def rpc_reply(rid: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    """A response for a request the bridge handled itself. `payload` is either a
-    bare result (`{"result": ...}`) or an error from `rpc_error()`; both need the
-    request id attached before Kettu will accept them."""
-    payload.setdefault("jsonrpc", "2.0")
-    payload["id"] = rid
-    return payload
+    """Attach the request id to a bare result or an `rpc_error()` payload."""
+    if "error" in payload:
+        return {**payload, "jsonrpc": "2.0", "id": rid}
+    return rpc_result(rid, payload)
 
 
 def home() -> Path:
@@ -55,11 +61,109 @@ def home() -> Path:
 
 
 def atomic_write(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".acp-{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.write("\n")
     os.replace(tmp, path)
+
+
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def session_dir(sid: str) -> Path | None:
+    if not SESSION_ID.fullmatch(sid):
+        return None
+    path = home() / "sessions" / sid
+    if path.is_symlink() or not path.is_dir():
+        return None
+    return path
+
+
+def session_info(path: Path) -> dict[str, Any] | None:
+    cfg = read_json(path / "config.json")
+    if not isinstance(cfg, dict):
+        return None
+    workdir = str(cfg.get("workdir") or "")
+    if not workdir:
+        return None
+    info = read_json(path / "session.json") or {}
+    if not isinstance(info, dict):
+        info = {}
+    timestamp = 0.0
+    for candidate in (path / ".state" / "meta.json", path / "messages.json", path / "session.json"):
+        try:
+            timestamp = max(timestamp, candidate.stat().st_mtime)
+        except OSError:
+            pass
+    if timestamp <= 0:
+        try:
+            timestamp = path.stat().st_mtime
+        except OSError:
+            timestamp = 0.0
+    title = info.get("title")
+    if not isinstance(title, str) or not title.strip():
+        title = None
+    return {
+        "sessionId": path.name,
+        "cwd": workdir,
+        "title": title,
+        "updatedAt": datetime.fromtimestamp(timestamp, timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+
+def list_sessions(cwd_filter: str | None = None, cursor: str | None = None,
+                  archived: str | None = None) -> dict[str, Any]:
+    if archived not in (None, "exclude", "include", "only"):
+        return rpc_error(-32602, "Unsupported archived filter.")
+    root = home() / "sessions"
+    if archived == "only":
+        return {"sessions": []}
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return {"sessions": []}
+    wanted = str(Path(cwd_filter).resolve()) if cwd_filter else None
+    items: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir() or not SESSION_ID.fullmatch(entry.name):
+            continue
+        if (entry / ".trashed-at").exists() or (entry / "trash.json").exists():
+            continue
+        info = session_info(entry)
+        if info is None:
+            continue
+        if wanted and str(Path(info["cwd"]).resolve()) != wanted:
+            continue
+        items.append(info)
+    items.sort(key=lambda item: (item["updatedAt"], item["sessionId"]), reverse=True)
+    try:
+        offset = max(0, int(cursor or 0))
+    except ValueError:
+        return rpc_error(-32602, "Invalid cursor.")
+    page = items[offset:offset + PAGE_SIZE]
+    next_cursor = str(offset + PAGE_SIZE) if offset + PAGE_SIZE < len(items) else None
+    return {"sessions": page, **({"nextCursor": next_cursor} if next_cursor else {})}
+
+
+def set_session_title(sid: str, title: str) -> dict[str, Any]:
+    directory = session_dir(sid)
+    if directory is None:
+        return rpc_error(-32002, "Session not found.")
+    if not isinstance(title, str) or not title.strip() or "\x00" in title:
+        return rpc_error(-32602, "title must be a nonempty string.")
+    path = directory / "session.json"
+    data = read_json(path)
+    if not isinstance(data, dict):
+        data = {"id": sid}
+    data["title"] = title.strip()
+    atomic_write(path, data)
+    return {"title": data["title"]}
 
 
 def discover_models() -> tuple[list[dict[str, str]], dict[str, int]]:
@@ -188,6 +292,7 @@ class Bridge:
         self.default_model = self.choices[0]["value"]
         self.models: dict[str, str] = {}
         self.prompt_usage: dict[Any, dict[str, Any]] = {}
+        self.active_prompts: dict[str, list[Any]] = {}
         self.spawn_child()
 
     def spawn_child(self) -> None:
@@ -414,6 +519,60 @@ class Bridge:
             "sessionId": sid, "update": update,
         }})
 
+    def cancel_session(self, sid: str) -> None:
+        """Cancel any in-flight prompt in this session, then release bridge-side state."""
+        rids = list(self.active_prompts.get(sid, ()))
+        with self.lock:
+            prompt_ids = [rid for rid in rids if rid in self.prompt_usage]
+            self.prompt_usage = {
+                rid: info for rid, info in self.prompt_usage.items() if info.get("sid") != sid
+            }
+            self.active_prompts.pop(sid, None)
+            self.sessions.pop(sid, None)
+            self.models.pop(sid, None)
+            self.dirty.discard(sid)
+        for rid in prompt_ids:
+            try:
+                self.to_child({"jsonrpc": "2.0", "method": "session/cancel",
+                               "params": {"sessionId": sid}})
+            except OSError:
+                break
+
+    def close_session(self, sid: str) -> dict[str, Any]:
+        if not session_dir(sid) and sid not in self.sessions:
+            return rpc_error(-32002, "Session not found.")
+        self.cancel_session(sid)
+        self.call_child(self.internal_request("session/cancel", {"sessionId": sid}), timeout=5)
+        return {}
+
+    def delete_session(self, sid: str) -> dict[str, Any]:
+        directory = session_dir(sid)
+        if directory is None:
+            return rpc_error(-32002, "Session not found.")
+        self.cancel_session(sid)
+        try:
+            shutil.rmtree(directory)
+        except OSError as exc:
+            return rpc_error(-32000, f"Could not delete session: {exc.strerror or exc}")
+        return {}
+
+    def duplicate_session(self, sid: str) -> tuple[Path | None, dict[str, Any] | None]:
+        src = session_dir(sid)
+        if src is None:
+            return None, rpc_error(-32002, "Session not found.")
+        new_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        dst = home() / "sessions" / new_id
+        try:
+            shutil.copytree(src, dst, symlinks=True)
+        except OSError as exc:
+            return None, rpc_error(-32000, f"Could not fork session: {exc.strerror or exc}")
+        info = read_json(dst / "session.json")
+        if isinstance(info, dict):
+            info["id"] = new_id
+            info["title"] = f"{info.get('title') or 'Untitled'} (branch)"
+            atomic_write(dst / "session.json", info)
+        return dst, None
+
     def set_model(self, sid: str, model: str) -> dict[str, Any]:
         if not isinstance(model, str) or not model or "\x00" in model:
             return rpc_error(-32602, "modelId must be a nonempty string.")
@@ -475,55 +634,87 @@ class Bridge:
         self.dirty.add(sid)
         return {"result": {"configOptions": [self.model_option(model)]}}
 
+    def initialize(self, rid: Any, params: dict[str, Any]) -> None:
+        self.init_params = dict(params)
+        reply = self.call_child({"jsonrpc": "2.0", "id": rid, "method": "initialize", "params": params})
+        result = reply.get("result")
+        if isinstance(result, dict):
+            caps = result.get("agentCapabilities")
+            if isinstance(caps, dict):
+                session_caps = caps.get("sessionCapabilities")
+                if not isinstance(session_caps, dict):
+                    session_caps = {}
+                for name in ("list", "delete", "close", "fork", "resume", "title"):
+                    session_caps.setdefault(name, {})
+                caps["sessionCapabilities"] = session_caps
+                caps.setdefault("auth", {}).setdefault("status", {})
+        self.send({**reply, "jsonrpc": "2.0", "id": rid})
+
     def handle(self, msg: dict[str, Any]) -> bool:
         method = msg.get("method")
         rid = msg.get("id")
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         if method == "initialize" and rid is not None:
-            self.init_params = dict(params)
-            self.to_child(msg)
+            self.initialize(rid, params)
             return True
-        if method in ("session/new", "session/load") and rid is not None:
-            if method == "session/load":
-                sid = str(params.get("sessionId") or "")
-                if SESSION_ID.fullmatch(sid):
-                    cfg_path = home() / "sessions" / sid / "config.json"
-                    try:
-                        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                        if cfg.get("provider") not in ("openai-responses", "openai-chat", "anthropic", "copilot"):
-                            cfg["provider"] = "openai-responses"
-                            atomic_write(cfg_path, cfg)
-                    except (OSError, ValueError):
-                        pass
-            resp = self.call_child(msg)
-            # Freehand's ACP child may still have the old provider cached from an earlier
-            # failed load in the same process. Retry once after the config has been normalized.
-            if (method == "session/load" and isinstance(resp.get("error"), dict)
-                    and resp["error"].get("message") == "Invalid session or MCP configuration."):
-                resp = self.call_child(msg)
+        if method == "session/list" and rid is not None:
+            self.send(rpc_reply(rid, list_sessions(
+                params.get("cwd") if isinstance(params.get("cwd"), str) else None,
+                params.get("cursor") if isinstance(params.get("cursor"), str) else None,
+                params.get("archived"),
+            )))
+            return True
+        if method == "session/set_title" and rid is not None:
+            reply = set_session_title(str(params.get("sessionId") or ""),
+                                      str(params.get("title") or ""))
+            self.send(rpc_reply(rid, reply))
+            return True
+        if method == "auth/status" and rid is not None:
+            self.send(rpc_success(rid))
+            return True
+        if method == "session/close" and rid is not None:
+            self.send(rpc_reply(rid, self.close_session(str(params.get("sessionId") or ""))))
+            return True
+        if method == "session/delete" and rid is not None:
+            self.send(rpc_reply(rid, self.delete_session(str(params.get("sessionId") or ""))))
+            return True
+        if method == "session/fork" and rid is not None:
+            src = str(params.get("sessionId") or "")
+            dst, error = self.duplicate_session(src)
+            if error is not None:
+                self.send(rpc_reply(rid, error))
+                return True
+            assert dst is not None
+            new_id = dst.name
+            cwd = str(params.get("cwd") or "")
+            load_params = {"sessionId": new_id,
+                           **({k: v for k, v in self.sessions.get(src, {}).items() if k != "sessionId"})}
+            if "additionalDirectories" not in load_params:
+                load_params["additionalDirectories"] = []
+            if "mcpServers" not in load_params:
+                load_params["mcpServers"] = []
+            if cwd:
+                load_params["cwd"] = cwd
+            resp = self.call_child(self.internal_request("session/load", load_params))
+            if "error" in resp:
+                self.send(rpc_reply(rid, resp))
+                return True
             result = resp.get("result")
             if isinstance(result, dict) and isinstance(result.get("sessionId"), str):
-                sid = result["sessionId"]
-            elif method == "session/load":
-                sid = str(params.get("sessionId") or "")
-            else:
-                sid = ""
-            if sid:
-                if "error" not in resp:
-                    open_params = {k: v for k, v in params.items() if k != "sessionId"}
-                    self.sessions[sid] = open_params
-                    self.dirty.discard(sid)
-                try:
-                    cfg = json.loads((home() / "sessions" / sid / "config.json").read_text(encoding="utf-8"))
-                    current = str(cfg.get("model") or self.default_model)
-                except (OSError, ValueError):
-                    current = self.default_model
-                self.models[sid] = current
-                self.send(self.with_model(resp, current))
-                if "error" not in resp:
-                    self.send_model_window(sid)
-            else:
-                self.send(resp)
+                new_id = result["sessionId"]
+            self.sessions[new_id] = {k: v for k, v in load_params.items() if k != "sessionId"}
+            self.dirty.discard(new_id)
+            try:
+                cfg = json.loads((home() / "sessions" / new_id / "config.json").read_text(encoding="utf-8"))
+                current = str(cfg.get("model") or self.default_model)
+            except (OSError, ValueError):
+                current = self.default_model
+            self.models[new_id] = current
+            self.send(rpc_result(rid, {"sessionId": new_id,
+                                       "configOptions": [self.model_option(current)]}))
+            return True
+        if method in ("session/new", "session/load", "session/resume") and rid is not None:
+            self.handle_load(rid, {**params, "_method": method})
             return True
         if method == "session/set_config_option" and rid is not None:
             if params.get("configId") == "model":
@@ -551,8 +742,51 @@ class Bridge:
                     return True
             with self.lock:
                 self.prompt_usage[rid] = {"sid": sid, "since": time.time() - 0.1, "rid": rid}
+                self.active_prompts.setdefault(sid, []).append(rid)
         self.to_child(msg)
         return True
+
+    def handle_load(self, rid: Any, params: dict[str, Any]) -> None:
+        method = params.get("_method", "session/load")
+        child_method = "session/load" if method == "session/resume" else method
+        msg = {"jsonrpc": "2.0", "id": rid, "method": child_method,
+               "params": {k: v for k, v in params.items() if k != "_method"}}
+        msg["params"].setdefault("mcpServers", [])
+        msg["params"].setdefault("additionalDirectories", [])
+        if method == "session/load":
+            sid = str(params.get("sessionId") or "")
+            if SESSION_ID.fullmatch(sid):
+                cfg_path = home() / "sessions" / sid / "config.json"
+                cfg = read_json(cfg_path)
+                if isinstance(cfg, dict) and cfg.get("provider") not in ("openai-responses", "openai-chat", "anthropic", "copilot"):
+                    cfg["provider"] = "openai-responses"
+                    atomic_write(cfg_path, cfg)
+        resp = self.call_child(msg)
+        # Freehand's ACP child may still have the old provider cached from an earlier
+        # failed load in the same process. Retry once after the config has been normalized.
+        if (child_method == "session/load" and isinstance(resp.get("error"), dict)
+                and resp["error"].get("message") == "Invalid session or MCP configuration."):
+            resp = self.call_child(msg)
+        result = resp.get("result")
+        if isinstance(result, dict) and isinstance(result.get("sessionId"), str):
+            sid = result["sessionId"]
+        elif method in ("session/load", "session/resume"):
+            sid = str(params.get("sessionId") or "")
+        else:
+            sid = ""
+        if sid:
+            if "error" not in resp:
+                open_params = {k: v for k, v in params.items() if k != "sessionId"}
+                self.sessions[sid] = open_params
+                self.dirty.discard(sid)
+            cfg = read_json(home() / "sessions" / sid / "config.json")
+            current = str(cfg.get("model") or self.default_model) if isinstance(cfg, dict) else self.default_model
+            self.models[sid] = current
+            self.send(self.with_model(resp, current))
+            if "error" not in resp:
+                self.send_model_window(sid)
+        else:
+            self.send(resp)
 
     def collect_prompt_usage(self, sid: str, info: dict[str, Any]) -> dict[str, Any] | None:
         """Read Freehand's journal for this turn's completed model calls."""

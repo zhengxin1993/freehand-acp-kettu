@@ -1,4 +1,4 @@
-# 修改总结：Kettu 通过 ACP 接入 Freehand（含模型选择、Windows 兼容）
+# 修改总结：Kettu 通过 ACP 接入 Freehand（含模型选择、会话管理、Windows 兼容）
 
 ## 1. 现状与问题
 
@@ -58,12 +58,25 @@ Windows 上的额外问题：
 | `README.md` | 说明 Windows 用法与 WSL2 前置条件 |
 | 其他会话修复合并 | 桥接器返回 `id` 与完整 JSON-RPC 响应；`model_option` 同时带 `id` 和 `configId`；合法 provider 映射（`openai-responses` / `openai-chat` / `anthropic` / `copilot`）与旧非法 provider 规范化；`session/load` 对 `Invalid session or MCP configuration.` 自动重试一次 |
 
+### v0.4.0（补齐其它 ACP 接入能力）
+
+在 `initialize` 响应里补充 `agentCapabilities.sessionCapabilities`：`list`、`delete`、`close`、`fork`、`resume`、`title`，以及 `agentCapabilities.auth.status`，让 Kettu 启用对应 UI 与方法调用。新增实现：
+
+- `session/list`：扫描 `$FREEHAND_HOME/sessions`，从 `config.json`、`session.json`、`.state/meta.json` / `messages.json` 生成 `sessionId`、`cwd`、`title`、`updatedAt`，支持 `cwd` 过滤、`cursor` 数字分页与 `archived` 过滤，跳过 `.trashed-at` 及非法/符号链接目录。
+- `session/close`：向子进程发送 `session/cancel` 取消进行中的 prompt，清理桥接器中的会话、模型、prompt 用量与 dirty 状态，不删除磁盘历史；未知会话返回 `-32002`。
+- `session/delete`：先 close，再严格校验 `sessionId` 并 `shutil.rmtree` 对应会话目录（防路径逃逸与符号链接）。
+- `session/fork`：复制源会话目录到新 ID（Freehand 命名格式），更新 `session.json` 的 `id` 与标题（`… (branch)`），再让子进程 `session/load` 新会话并返回 `{sessionId, configOptions}`；Kettu 随后可按 ACP 流程加载分支历史。
+- `session/resume`：映射到子进程 `session/load` 并补齐 `mcpServers`/`additionalDirectories` 默认值，复用 provider 规范化与 `configOptions` 注入。
+- `session/set_title`：写入 Freehand 会话的 `session.json`（`title` 字段），返回 `{title}`；`auth/status` 返回 `{}` 表示网关认证无需额外交互。
+- `session/new` / `session/load` 默认补齐 `mcpServers: []`、`additionalDirectories: []`，兼容严格校验参数的 Freehand ACP 子进程；`initialize` 改为 `call_child` 后回包，遵守「仅转发无 waiter 的消息」规则，避免双响应。
+
 ## 4. 验证结果
 
 | 检查 | 结果 |
 |---|---|
 | 跨平台桥接器 `py_compile` | 通过 |
 | 桥接器本地端到端（无 `select` 版本） | `initialize` OK；`session/new` 返回模型列表；`session/set_config_option` 写回 `config.json`；`session/prompt` 返回 `end_turn` |
+| 会话管理端到端（mock + 真实 `freehand acp`） | `session/list` 分页/过滤/排序、`session/load`、`session/resume`、`session/fork`、`session/set_title`、`session/close`、`session/delete`、非法 `sessionId` 与 `-32002` 均通过 |
 | 模型切换端到端（mock `/v1/models` + `/v1/responses`） | 修复前 `/v1/responses` 仍收到旧模型 `model-a`；修复后收到 `model-b`；多会话并行、连续切换、`session/load` 后切换均通过，重放通知未泄漏 |
 | `node --test`（内嵌桥接器版） | 2/2 通过 |
 | `plugin/` 自洽性 | 仓库中的 `plugin/` 为可直接发布的完整插件 |
@@ -71,7 +84,7 @@ Windows 上的额外问题：
 ## 5. 仍不支持 / 注意事项
 
 - 原生 Windows 上运行 `freehand acp` 本身需要 WSL2：Freehand 0.1.6 的 `windows_problem("acp")` 明确提示需要 Unix sockets；桥接器与模型选择逻辑跨平台，但真正的 `freehand acp` 子进程需由 WSL2 提供。若桥接器在 Windows 侧读写 `~/.freehand`，而 Freehand 在 WSL2 里读写自己的 `~/.freehand`，两者需共享同一目录（例如用同一个 `FREEHAND_HOME` 或将 Windows 的 `%USERPROFILE%\.freehand` 链接/挂载到 WSL2 的 `~/.freehand`），否则切换模型写入的配置不会被 WSL2 中的 Freehand 读到。
-- Freehand 不暴露 `session/list`、`session/fork`、`session/delete`、权限模式切换（Freehand ACP 未实现）。
+- Freehand 不提供权限模式切换；`session/fork` 复制完整历史，不支持指定消息位置分叉。
 - Kettu 的审批弹窗不可用（ACP 不是权限层，Freehand 直接以当前用户权限执行）。
 
 

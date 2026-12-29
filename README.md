@@ -1,14 +1,14 @@
 # Freehand ACP（Kettu 插件）
 
-把 `freehand acp`（ACP v1 stdio）接入 Kettu 作为一个智能体，并支持在会话里选择模型、切换模型。插件脚本与内嵌的 Python 桥接器跨平台，同时支持 macOS 与 Windows。
+把 `freehand acp`（ACP v1 stdio）接入 Kettu 作为一个智能体，支持模型选择与切换、会话列表/恢复/关闭/删除/分叉/重命名，以及 token 用量与上下文窗口上报。插件脚本与内嵌的 Python 桥接器跨平台，同时支持 macOS 与 Windows。
 
 插件发布在 Kettu 市场：在 **Marketplace** 中搜索 **Freehand ACP** 安装即可。
 
 ## 背景与结论
 
-- Freehand 自带 `freehand acp`，但只实现了 `initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`，没有 `configOptions` 模型下拉，也没有 `session/set_config_option` / `session/set_model`。
+- Freehand 自带 `freehand acp`，但只实现了 `initialize`、`session/new`、`session/load`、`session/prompt`、`session/cancel`，没有 `configOptions` 模型下拉、会话管理或用量上报。
 - Kettu 内置 ACP 客户端支持标准 `configOptions` 模型选择，切换时调用 `session/set_config_option`（失败回退 `session/set_model`）。
-- 因此不改 Kettu 本体、不改 Freehand 安装包，在插件里加一层 ACP stdio 桥接器即可支持模型选择。
+- 因此不改 Kettu 本体、不改 Freehand 安装包，在插件里加一层 ACP stdio 桥接器即可补齐这些能力。
 
 ## 目录内容
 
@@ -16,7 +16,7 @@
 |---|---|
 | `plugin/plugin.json` | 插件清单：名称、版本、许可、权限与设置 |
 | `plugin/sh.kettu/main.js` | 插件脚本：把 Freehand 注册为 Kettu 智能体 |
-| `plugin/sh.kettu/acp-bridge.py` | ACP 桥接器：加入模型选择、用量与上下文窗口上报 |
+| `plugin/sh.kettu/acp-bridge.py` | ACP 桥接器：模型选择、用量与上下文窗口、会话列表/恢复/关闭/删除/分叉/标题 |
 | `plugin/sh.kettu/freehand-logo.svg` | 图标源文件 |
 | `plugin/assets/icon.png` | 市场图标（512×512） |
 | `plugin/README.md` / `plugin/README.zh-CN.md` | 插件页面正文（英文 / 中文） |
@@ -32,7 +32,7 @@
 
 ## 使用方式
 
-在 Kettu 新建会话时选择 **Freehand**，即可在会话的模型选择器里看到 Freehand 网关 `/v1/models` 的模型列表；切换后会写入 Freehand 会话的 `config.json`，并在下一轮 prompt 前重启 `freehand acp` 子进程、重新加载已打开会话（屏蔽重放通知），确保新模型真正生效。桥接器还会把 token 用量与所选模型的上下文窗口上报给 Kettu。
+在 Kettu 新建会话时选择 **Freehand**，即可在会话的模型选择器里看到 Freehand 网关 `/v1/models` 的模型列表；切换后会写入 Freehand 会话的 `config.json`，并在下一轮 prompt 前重启 `freehand acp` 子进程、重新加载已打开会话（屏蔽重放通知），确保新模型真正生效。桥接器还会把 token 用量与所选模型的上下文窗口上报给 Kettu，并支持从 Kettu 的会话列表中恢复、重命名、关闭、删除和分叉 Freehand 会话。
 
 ## Windows 说明
 
@@ -42,7 +42,7 @@
 
 ## 已知限制
 
-- Freehand 不暴露 `session/list`、`session/fork`、`session/delete` 或权限模式，因此 Kettu 的会话列表/分叉/模式切换不可用。
+- Freehand 没有权限模式选择器，因此 Kettu 的模式切换不可用；分叉仅支持复制源会话的完整历史，不支持指定消息位置。
 - ACP 不是权限层：Freehand 仍以当前用户权限执行命令，不接 Kettu 的审批弹窗。
 
 ## 开发

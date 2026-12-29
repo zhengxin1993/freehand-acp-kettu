@@ -1,6 +1,6 @@
 # Freehand ACP
 
-把 Freehand CLI（`freehand acp`，ACP v1 stdio）接入 Kettu 作为一个智能体，并通过一个小型 Python ACP 桥（`sh.kettu/acp-bridge.py`）支持模型选择。
+把 Freehand CLI（`freehand acp`，ACP v1 stdio）接入 Kettu 作为一个智能体，并通过一个小型 Python ACP 桥（`sh.kettu/acp-bridge.py`）补齐模型选择与会话管理，无需修改 Freehand 或 Kettu 本体。
 
 ## 前置条件
 
@@ -15,8 +15,12 @@
 
 桥接器还会把 token 用量和所选模型的上下文窗口上报给 Kettu，让会话面板显示已用/上限比例与成本。
 
+## 会话管理
+
+桥接器基于 Freehand 的会话目录（`~/.freehand/sessions/`）实现并声明 `session/list`、`session/resume`、`session/close`、`session/delete`、`session/fork` 与 `session/set_title`：Kettu 可以列出、恢复、重命名、关闭、删除和分叉 Freehand 会话。删除会移除对应的 Freehand 会话目录；关闭只释放当前 ACP 会话，不删除历史。
+
 ## 限制
 
-Freehand 只实现 `initialize`、`session/new`、`session/prompt`、`session/cancel` 和 `session/load`，没有 `session/list`、`session/fork`、`session/delete` 或模式选择器。因此在 Kettu 中无法使用会话列表、分叉和模式切换。ACP 不会增加审批层，命令会以你当前的权限运行。
+Freehand 没有权限/模式选择器，因此模式切换不可用。ACP 不会增加审批层，命令会以你当前的权限运行。分叉复制源会话的完整历史，不支持从中间某条消息处分叉。
 
 一个面向 [Kettu](https://www.kettu.sh) 的插件。已发布到 Kettu 市场；在 **Marketplace** 中安装，修改后在插件页面按 **Reload**。插件指南见 <https://www.kettu.sh/docs/plugins/>。
