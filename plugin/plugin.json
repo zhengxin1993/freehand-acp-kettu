@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "freehand-acp",
   "displayName": "Freehand ACP",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Registers the Freehand CLI (freehand acp) as an ACP v1 agent in Kettu on macOS and Windows, with model selection and session management.",
   "license": "MIT",
   "extensions": {

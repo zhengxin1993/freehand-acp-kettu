@@ -17,7 +17,9 @@ The bridge also reports token usage and the selected model's context window to K
 
 ## Session management
 
-The bridge advertises and implements `session/list`, `session/resume`, `session/close`, `session/delete`, `session/fork` and `session/set_title` on top of Freehand's session directories (`~/.freehand/sessions/`). Kettu can list and reopen Freehand conversations, rename them, close and delete them, and fork a conversation into a new branch. Deleting a session removes its Freehand session folder; `session/close` releases the active ACP session without deleting its history.
+The bridge advertises and implements the full ACP session surface on top of Freehand's session directories (`~/.freehand/sessions/`): `session/list`, `session/resume`, `session/close`, `session/delete`, `session/fork`, `session/set_title`, `session/options`, `session/status`, and `session/archive` / `session/unarchive`. Kettu can list and reopen Freehand conversations, rename them, close and delete them, fork a conversation into a new branch, query session state, and archive or unarchive conversations (archived sessions are hidden from the default list and surfaced via `session/list` with `archived: "only"`). Deleting a session removes its Freehand session folder; `session/close` releases the active ACP session without deleting its history.
+
+The bridge also completes the wider ACP surface with `auth/status`, `auth/logout`, `quota/status`, and `providers/list`, `providers/set`, and `providers/disable`, so clients that probe these methods get well-formed responses.
 
 ## Limitations
 

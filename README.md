@@ -1,6 +1,6 @@
 # Freehand ACP（Kettu 插件）
 
-把 `freehand acp`（ACP v1 stdio）接入 Kettu 作为一个智能体，支持模型选择与切换、会话列表/恢复/关闭/删除/分叉/重命名，以及 token 用量与上下文窗口上报。插件脚本与内嵌的 Python 桥接器跨平台，同时支持 macOS 与 Windows。
+把 `freehand acp`（ACP v1 stdio）接入 Kettu 作为一个智能体，支持模型选择与切换、完整 ACP 会话管理（列表/恢复/关闭/删除/分叉/重命名/状态/归档）、token 用量与上下文窗口上报，并补齐 auth、quota、providers 等 ACP 方法。插件脚本与内嵌的 Python 桥接器跨平台，同时支持 macOS 与 Windows。
 
 插件发布在 Kettu 市场：在 **Marketplace** 中搜索 **Freehand ACP** 安装即可。
 
@@ -32,7 +32,7 @@
 
 ## 使用方式
 
-在 Kettu 新建会话时选择 **Freehand**，即可在会话的模型选择器里看到 Freehand 网关 `/v1/models` 的模型列表；切换后会写入 Freehand 会话的 `config.json`，并在下一轮 prompt 前重启 `freehand acp` 子进程、重新加载已打开会话（屏蔽重放通知），确保新模型真正生效。桥接器还会把 token 用量与所选模型的上下文窗口上报给 Kettu，并支持从 Kettu 的会话列表中恢复、重命名、关闭、删除和分叉 Freehand 会话。
+在 Kettu 新建会话时选择 **Freehand**，即可在会话的模型选择器里看到 Freehand 网关 `/v1/models` 的模型列表；切换后会写入 Freehand 会话的 `config.json`，并在下一轮 prompt 前重启 `freehand acp` 子进程、重新加载已打开会话（屏蔽重放通知），确保新模型真正生效。桥接器还会把 token 用量与所选模型的上下文窗口上报给 Kettu，并支持从 Kettu 的会话列表中恢复、重命名、关闭、删除、分叉、查询状态、归档/取消归档 Freehand 会话，同时补齐 `auth/status`、`logout`、`quota/status`、`providers/*` 等 ACP 方法，面向未来客户端兼容。
 
 ## Windows 说明
 

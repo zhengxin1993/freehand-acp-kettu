@@ -17,7 +17,9 @@
 
 ## 会话管理
 
-桥接器基于 Freehand 的会话目录（`~/.freehand/sessions/`）实现并声明 `session/list`、`session/resume`、`session/close`、`session/delete`、`session/fork` 与 `session/set_title`：Kettu 可以列出、恢复、重命名、关闭、删除和分叉 Freehand 会话。删除会移除对应的 Freehand 会话目录；关闭只释放当前 ACP 会话，不删除历史。
+桥接器基于 Freehand 的会话目录（`~/.freehand/sessions/`）实现并声明完整的 ACP 会话能力：`session/list`、`session/resume`、`session/close`、`session/delete`、`session/fork`、`session/set_title`、`session/options`、`session/status` 以及 `session/archive` / `session/unarchive`。Kettu 可以列出、恢复、重命名、关闭、删除、分叉 Freehand 会话，查询会话状态，并归档或取消归档会话（已归档会话默认不显示，可通过 `session/list` 传 `archived: "only"` 查看）。删除会移除对应的 Freehand 会话目录；关闭只释放当前 ACP 会话，不删除历史。
+
+桥接器还补齐了更广的 ACP 能力：`auth/status`、`auth/logout`、`quota/status`，以及 `providers/list`、`providers/set`、`providers/disable`，使探测这些方法的客户端都能得到格式正确的响应。
 
 ## 限制
 

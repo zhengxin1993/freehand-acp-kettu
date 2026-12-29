@@ -70,6 +70,18 @@ Windows 上的额外问题：
 - `session/set_title`：写入 Freehand 会话的 `session.json`（`title` 字段），返回 `{title}`；`auth/status` 返回 `{}` 表示网关认证无需额外交互。
 - `session/new` / `session/load` 默认补齐 `mcpServers: []`、`additionalDirectories: []`，兼容严格校验参数的 Freehand ACP 子进程；`initialize` 改为 `call_child` 后回包，遵守「仅转发无 waiter 的消息」规则，避免双响应。
 
+### v0.4.1（补齐完整 ACP 能力面 + 修复错误响应缺 id）
+
+在 v0.4.0 基础上，把 ACP 协议中已定义、当前 Kettu 版本尚未主动调用但面向未来兼容的方法全部实现并声明能力位，同时修复会话状态/归档错误响应漏带请求 `id` 导致的客户端挂起。
+
+- `initialize` 的 `agentCapabilities.sessionCapabilities` 增加声明 `options`、`status`、`archive`；新增 `agentCapabilities.quota` 与 `agentCapabilities.providers`，使客户端能探测这些能力。
+- `auth/status` 返回符合 schema 的 `{state: "not_required", accounts: []}`（原先返回 `{}`，客户端会忽略）。
+- 新增 `logout`、`quota/status`（`{pools: []}`）、`providers/list`（返回网关 provider，含 `apiType`/`baseUrl`/`current`）、`providers/set`、`providers/disable`。
+- 新增 `session/options`：返回模型 `configOptions`，支持按 `sessionId` 取当前会话模型。
+- 新增 `session/status`：会话在桥接器中打开返回 `open`，磁盘存在返回 `saved`，否则返回 `-32002`。
+- 新增 `session/archive` / `session/unarchive`：用会话目录下 `.archived` 标记文件实现；archive 前先取消进行中的 prompt；`session/list` 支持 `archived` 过滤（`exclude` 默认 / `include` / `only`），归档会话在结果中带 `archived: true`。
+- **修复**：`session/status`、`session/archive`、`session/unarchive` 的错误分支原先发送裸 `rpc_error()`，未带请求 `id`，违反 JSON-RPC，客户端会一直等待匹配响应而挂起；现统一改为 `rpc_reply(rid, rpc_error(...))`。
+
 ## 4. 验证结果
 
 | 检查 | 结果 |

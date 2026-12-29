@@ -1,11 +1,12 @@
 """ACP v1 stdio bridge: adds model selection and session management to `freehand acp`.
 
 Extends the real Freehand ACP process with model configOptions, session listing,
-closing, deletion, forking, resume and title updates. Model switches are written
-to Freehand's own session config.json (the same file its /model command writes).
-Freehand loads that file once when it opens a session, so before the next prompt
-the bridge restarts the ACP child and reloads the already-open sessions; replay
-notifications from that reload are suppressed.
+closing, deletion, forking, resume, titles, options, status, archiving, provider
+and quota queries. Model switches are written to Freehand's own session
+config.json (the same file its /model command writes). Freehand loads that file
+once when it opens a session, so before the next prompt the bridge restarts the
+ACP child and reloads the already-open sessions; replay notifications from that
+reload are suppressed.
 """
 from __future__ import annotations
 
@@ -117,13 +118,26 @@ def session_info(path: Path) -> dict[str, Any] | None:
     }
 
 
+def session_archived(path: Path) -> bool:
+    return (path / ".archived").exists()
+
+
+def set_archived(path: Path, archived: bool) -> None:
+    marker = path / ".archived"
+    if archived:
+        marker.touch()
+    else:
+        try:
+            marker.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def list_sessions(cwd_filter: str | None = None, cursor: str | None = None,
                   archived: str | None = None) -> dict[str, Any]:
     if archived not in (None, "exclude", "include", "only"):
         return rpc_error(-32602, "Unsupported archived filter.")
     root = home() / "sessions"
-    if archived == "only":
-        return {"sessions": []}
     try:
         entries = list(root.iterdir())
     except OSError:
@@ -135,11 +149,18 @@ def list_sessions(cwd_filter: str | None = None, cursor: str | None = None,
             continue
         if (entry / ".trashed-at").exists() or (entry / "trash.json").exists():
             continue
+        is_archived = session_archived(entry)
+        if archived == "only" and not is_archived:
+            continue
+        if archived in ("exclude", "include") and archived == "exclude" and is_archived:
+            continue
         info = session_info(entry)
         if info is None:
             continue
         if wanted and str(Path(info["cwd"]).resolve()) != wanted:
             continue
+        if is_archived:
+            info["archived"] = True
         items.append(info)
     items.sort(key=lambda item: (item["updatedAt"], item["sessionId"]), reverse=True)
     try:
@@ -209,6 +230,25 @@ def discover_models() -> tuple[list[dict[str, str]], dict[str, int]]:
             if all(c["value"] != mid for c in choices):
                 choices.append({"value": mid, "name": mid})
     return choices, context_windows
+
+
+def gateway_provider() -> dict[str, Any]:
+    """The active gateway's provider info for `providers/list`."""
+    try:
+        cfg = json.loads((home() / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    gw = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
+    api_base = str(gw.get("api_base") or cfg.get("api_base") or "")
+    provider = str(cfg.get("provider") or "openai-responses")
+    protocol = "anthropic" if provider == "anthropic" else ("openai" if provider in ("openai-chat", "openai-responses") else "openai")
+    current = {"apiType": protocol, "baseUrl": api_base.rstrip("/")} if api_base else None
+    return {
+        "providerId": str(gw.get("id") or cfg.get("connection_id") or "gateway"),
+        "supported": [protocol],
+        "required": False,
+        "current": current,
+    }
 
 
 def _journal_calls(sid: str, since: float = 0.0) -> list[dict[str, Any]]:
@@ -644,10 +684,12 @@ class Bridge:
                 session_caps = caps.get("sessionCapabilities")
                 if not isinstance(session_caps, dict):
                     session_caps = {}
-                for name in ("list", "delete", "close", "fork", "resume", "title"):
+                for name in ("list", "delete", "close", "fork", "resume", "title", "options", "status", "archive"):
                     session_caps.setdefault(name, {})
                 caps["sessionCapabilities"] = session_caps
                 caps.setdefault("auth", {}).setdefault("status", {})
+                caps.setdefault("quota", {})
+                caps.setdefault("providers", {})
         self.send({**reply, "jsonrpc": "2.0", "id": rid})
 
     def handle(self, msg: dict[str, Any]) -> bool:
@@ -670,6 +712,53 @@ class Bridge:
             self.send(rpc_reply(rid, reply))
             return True
         if method == "auth/status" and rid is not None:
+            self.send(rpc_result(rid, {"state": "not_required", "accounts": []}))
+            return True
+        if method == "logout" and rid is not None:
+            self.send(rpc_success(rid))
+            return True
+        if method == "quota/status" and rid is not None:
+            self.send(rpc_result(rid, {"pools": []}))
+            return True
+        if method == "providers/list" and rid is not None:
+            self.send(rpc_result(rid, {"providers": [gateway_provider()]}))
+            return True
+        if method == "providers/set" and rid is not None:
+            self.send(rpc_success(rid))
+            return True
+        if method == "providers/disable" and rid is not None:
+            self.send(rpc_success(rid))
+            return True
+        if method == "session/options" and rid is not None:
+            current = self.default_model
+            if isinstance(params.get("sessionId"), str) and params["sessionId"] in self.models:
+                current = self.models[params["sessionId"]]
+            self.send(rpc_result(rid, {"configOptions": [self.model_option(current)]}))
+            return True
+        if method == "session/status" and rid is not None:
+            sid = str(params.get("sessionId") or "")
+            if sid in self.sessions:
+                self.send(rpc_result(rid, {"status": "open"}))
+            elif session_dir(sid):
+                self.send(rpc_result(rid, {"status": "saved"}))
+            else:
+                self.send(rpc_reply(rid, rpc_error(-32002, f"Session not found: {sid}.")))
+            return True
+        if method == "session/archive" and rid is not None:
+            directory = session_dir(str(params.get("sessionId") or ""))
+            if directory is None:
+                self.send(rpc_reply(rid, rpc_error(-32002, "Session not found.")))
+                return True
+            self.cancel_session(str(params.get("sessionId") or ""))
+            set_archived(directory, True)
+            self.send(rpc_success(rid))
+            return True
+        if method == "session/unarchive" and rid is not None:
+            directory = session_dir(str(params.get("sessionId") or ""))
+            if directory is None:
+                self.send(rpc_reply(rid, rpc_error(-32002, "Session not found.")))
+                return True
+            set_archived(directory, False)
             self.send(rpc_success(rid))
             return True
         if method == "session/close" and rid is not None:
